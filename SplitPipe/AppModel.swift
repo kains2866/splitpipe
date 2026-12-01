@@ -513,23 +513,15 @@ final class AppModel: ObservableObject {
     /// Ставит маршрут правила, не трогая временные маршруты.
     func applyRoute(_ route: String, for bundleID: String) {
         let changed = routeID(for: bundleID) != route
-        var rule = rules[bundleID] ?? AppRule(route: route, fallback: preferredFallback(for: route))
-        if rule.route != route {
-            // Выбор по умолчанию следует за типом маршрута, если пользователь его не менял.
-            if rule.fallback == preferredFallback(for: rule.route) || Fallback.altRoute(rule.fallback) == route {
-                rule.fallback = preferredFallback(for: route)
-            }
-            rule.route = route
-        }
-        rules[bundleID] = rule
+        rules[bundleID] = AppRule.selecting(route, previous: rules[bundleID])
         saveRulesAndPush()
         if changed { resetAfterRuleChange(bundleID) }
     }
 
     func setFallback(_ fallback: String, for bundleID: String) {
-        guard var rule = rules[bundleID] else { return }
-        rule.fallback = fallback
-        rules[bundleID] = rule
+        guard let rule = rules[bundleID], RouteID.vpnKey(rule.route) != nil, rule.fallback != fallback,
+              Fallback.altRoute(fallback) != rule.route else { return }
+        rules[bundleID] = AppRule(route: rule.route, fallback: fallback)
         saveRulesAndPush()
         resetAfterRuleChange(bundleID)
     }
@@ -603,7 +595,7 @@ final class AppModel: ObservableObject {
     /// (маршрут через Wi-Fi/Ethernet помощник ставит только при включённом SplitPipe).
     func effective(for bundleID: String) -> EffectiveRoute {
         guard enabled else { return defaultTarget() }
-        return effective(of: rules[bundleID] ?? unruledRule)
+        return effective(of: rules[bundleID]?.explicitRoutingRule ?? unruledRule)
     }
 
     /// Правило для приложений без своего правила (настройка «маршрут для приложений без правила»).
@@ -672,7 +664,8 @@ final class AppModel: ObservableObject {
         // Правила уходят с ролями маршрутов: какой интерфейс за ролью, расширение решает само и при смене сети,
         // поэтому конфиг не зависит от того, открыто ли приложение. Какие процессы — приложения (без системных служб
         // и VPN-клиентов), расширение тоже решает само: конфиг не меняется при запуске и выходе приложений.
-        var config = ProviderConfig(rules: Self.withResolvedPaths(rules), manageAllApps: manageAllApps)
+        let explicitRules = rules.mapValues(\.explicitRoutingRule)
+        var config = ProviderConfig(rules: Self.withResolvedPaths(explicitRules), manageAllApps: manageAllApps)
         config.unmanagedRule = unruledRule
         config.routeNames = routeNames
         config.abortOnChange = settings.abortOnChange

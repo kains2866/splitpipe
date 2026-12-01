@@ -302,7 +302,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         let rule = list?.rule ?? match.rule
         flowInfo.list = list?.name
         // Без `lock`: пока решение думает, новые соединения других процессов ждать не должны.
-        let decision = decide(rule, config: options, network: net, allowPending: true)
+        let decision = decide(rule, managed: match.managed, config: options, network: net, allowPending: true)
         guard case .pending(let name, let binding) = decision else {
             return open(flow, flowInfo, rule: rule, managed: match.managed, decision: decision,
                         config: options, network: net)
@@ -310,13 +310,14 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         // Интерфейс маршрута уже в таблице маршрутов, а `NWPathMonitor` о нём ещё не знает (VPN только что поднял
         // utun): ждём его, а не уводим соединение на запасной маршрут (REVIEW3, 4.8).
         logger.info("\(app, privacy: .public) \(proto, privacy: .public) \(remote, privacy: .public) waits for \(name, privacy: .public)")
-        waitForInterface(binding, rule: rule, deadline: Date().addingTimeInterval(Self.interfaceWait)) { [weak self] in
+        waitForInterface(binding, rule: rule, managed: match.managed,
+                         deadline: Date().addingTimeInterval(Self.interfaceWait)) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let cfg = self.config
             let net = self.network
             self.lock.unlock()
-            let decision = self.decide(rule, config: cfg, network: net, allowPending: false)
+            let decision = self.decide(rule, managed: match.managed, config: cfg, network: net, allowPending: false)
             if !self.open(flow, flowInfo, rule: rule, managed: match.managed, decision: decision, config: cfg, network: net) {
                 self.reject(flow)
             }
@@ -362,14 +363,16 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
 
     /// Повторяет решение раз в 100 мс, пока интерфейс не появится в реестре или не выйдет срок. Не дождались —
     /// привязку запоминаем (`unready`): следующие соединения к ней не ждут, а сразу идут по запасному варианту.
-    private func waitForInterface(_ binding: String, rule: AppRule, deadline: Date, then done: @escaping () -> Void) {
+    private func waitForInterface(_ binding: String, rule: AppRule, managed: Bool, deadline: Date,
+                                  then done: @escaping () -> Void) {
         waitQueue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let cfg = self.config
             let net = self.network
             self.lock.unlock()
-            guard case .pending = self.decide(rule, config: cfg, network: net, allowPending: true) else { return done() }
+            guard case .pending = self.decide(rule, managed: managed, config: cfg, network: net, allowPending: true)
+            else { return done() }
             guard Date() < deadline else {
                 self.lock.lock()
                 self.unready.insert(binding)
@@ -378,7 +381,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 self.events.add(.interfaceTimeout(binding: binding))
                 return done()
             }
-            self.waitForInterface(binding, rule: rule, deadline: deadline, then: done)
+            self.waitForInterface(binding, rule: rule, managed: managed, deadline: deadline, then: done)
         }
     }
 
@@ -445,11 +448,13 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     /// Роль маршрута → интерфейс по текущей сети. Если маршрут недоступен — запасной вариант правила,
     /// если и он недоступен — блок: мимо выбранного маршрута трафик не уходит. `allowPending` — интерфейс, который
     /// ядро знает, а реестр `NWInterface` ещё нет, — `.pending`, а не повод для запасного варианта.
-    private func decide(_ rule: AppRule, config: ProviderConfig, network: NetworkState, allowPending: Bool) -> Decision {
+    private func decide(_ rule: AppRule, managed: Bool, config: ProviderConfig, network: NetworkState,
+                        allowPending: Bool) -> Decision {
         var route = rule.route
         // Индекс — из снимка ядра, а не из реестра `NWInterface`: реестр мог ещё не узнать интерфейс, и привязка
         // `system:utun4` сменилась бы на `system:utun4#12`, оборвав все соединения «По умолчанию» (REVIEW3, 4.8).
         let defaultVia = network.defaultInterface.map(network.binding)
+        let directMode = network.directMode(requirePhysicalInterface: !managed)
         for attempt in 0..<2 {
             switch route {
             case RouteID.block:
@@ -457,9 +462,9 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             case RouteID.system:
                 let actual = network.defaultRoute ?? RouteID.system
                 return .relay(nil, label: config.routeName(actual), route: actual, defaultVia: defaultVia)
-            case RouteID.direct where network.directMode == .system:
+            case RouteID.direct where directMode == .system:
                 return .relay(nil, label: config.routeName(RouteID.direct), route: RouteID.direct, defaultVia: defaultVia)
-            case RouteID.direct where network.directMode == .unavailable:
+            case RouteID.direct where directMode == .unavailable:
                 break
             default:
                 // Реестр мог отстать: utun пересоздан под тем же именем, а `NWInterface` — от прежнего; привязка к нему
@@ -635,7 +640,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 continue
             }
             let rule = active.rule
-            if decide(rule, config: cfg, network: net, allowPending: true).binding == active.binding {
+            if decide(rule, managed: active.managed, config: cfg, network: net, allowPending: true).binding == active.binding {
                 if active.staleSince != nil { marks[id] = .some(nil) }
             } else if !Decision.isInterface(active.binding) {
                 staleIDs.append(id)

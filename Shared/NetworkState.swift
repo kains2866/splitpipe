@@ -36,6 +36,20 @@ enum Fallback {
 struct AppRule: Codable, Hashable {
     var route: String
     var fallback: String
+
+    static func selecting(_ route: String, previous: AppRule?) -> AppRule {
+        if let previous, previous.route == route { return previous }
+        if route == RouteID.direct { return AppRule(route: route, fallback: Fallback.block) }
+        if RouteID.vpnKey(route) != nil, let previous, RouteID.vpnKey(previous.route) != nil,
+           Fallback.altRoute(previous.fallback) != route {
+            return AppRule(route: route, fallback: previous.fallback)
+        }
+        return AppRule(route: route, fallback: Fallback.system)
+    }
+
+    var explicitRoutingRule: AppRule {
+        route == RouteID.direct ? AppRule(route: route, fallback: Fallback.block) : self
+    }
 }
 
 /// Scoped-маршрут `0/1` или `128.0/1` через физический интерфейс. Вместе они дают привязке к интерфейсу то же,
@@ -136,9 +150,14 @@ struct NetworkState: Codable, Hashable {
     enum DirectMode { case bound, system, unavailable }
 
     var directMode: DirectMode {
+        directMode(requirePhysicalInterface: false)
+    }
+
+    func directMode(requirePhysicalInterface: Bool) -> DirectMode {
         guard let physical else { return .unavailable }
         if physicalScoped { return .bound }
-        return defaultInterface == physical ? .system : .unavailable
+        guard defaultInterface == physical else { return .unavailable }
+        return requirePhysicalInterface ? .bound : .system
     }
 
     /// Маршрут, через который идёт трафик без привязки к интерфейсу.
