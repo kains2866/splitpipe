@@ -228,6 +228,10 @@ enum FlowState: String, Codable {
     case bypass
 }
 
+enum FlowFailureReason: String, Codable {
+    case ipv6Rejected, routeUnavailable, tcpConnectFailed
+}
+
 struct FlowRecord: Codable, Hashable, Identifiable {
     var id: UInt64
     var date: Date
@@ -247,6 +251,7 @@ struct FlowRecord: Codable, Hashable, Identifiable {
     /// nil — запись от расширения старой версии.
     var ruleRoute: String?
     var actualRoute: String?
+    var failureReason: FlowFailureReason? = nil
     var bytesOut: Int64 = 0
     var bytesIn: Int64 = 0
 }

@@ -916,6 +916,22 @@
         }
       }
     },
+    "IPv6 отклонён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPv6 rejected"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPv6 отклонён"
+          }
+        }
+      }
+    },
     "Kill switch VPN": {
       "localizations": {
         "en": {
@@ -2544,6 +2560,22 @@
         }
       }
     },
+    "Если VPN недоступен": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If VPN Is Unavailable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если VPN недоступен"
+          }
+        }
+      }
+    },
     "Если запасной маршрут тоже недоступен, трафик блокируется.": {
       "localizations": {
         "en": {
@@ -3728,18 +3760,18 @@
         }
       }
     },
-    "Не применяется: «%@» всегда доступен.": {
+    "Не применяется": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Doesn’t apply: “%@” is always available."
+            "value": "Not applicable"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не применяется: «%@» всегда доступен."
+            "value": "Не применяется"
           }
         }
       }
@@ -6244,6 +6276,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "С правилами"
+          }
+        }
+      }
+    },
+    "Сбой подключения TCP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP connect failed"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сбой подключения TCP"
           }
         }
       }

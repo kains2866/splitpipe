@@ -265,17 +265,33 @@ struct RouteTag: View {
 
     var body: some View {
         let (text, color, symbol) = style
-        HStack(spacing: 3) {
-            if let symbol { Image(systemName: symbol) }
-            Text(text).lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                if let symbol { Image(systemName: symbol) }
+                Text(text).lineLimit(1)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+
+            if flow.failureReason == .tcpConnectFailed {
+                Text(flow.routeLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(color)
-        .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+        .help(flow.failureReason == .tcpConnectFailed ? "\(text) · \(flow.routeLabel)" : text)
     }
 
     private var style: (String, Color, String?) {
+        switch flow.failureReason {
+        case .ipv6Rejected: return (String(localized: "IPv6 отклонён"), .red, "nosign")
+        case .routeUnavailable: return (String(localized: "Маршрут недоступен"), .red, "nosign")
+        case .tcpConnectFailed: return (String(localized: "Сбой подключения TCP"), .red, "exclamationmark.triangle.fill")
+        case nil: break
+        }
         switch flow.state {
         case .aborted: return (String(localized: "оборвано"), .secondary, nil)
         case .blocked: return (String(localized: "Заблокировано"), .red, "nosign")

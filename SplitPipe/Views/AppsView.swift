@@ -14,6 +14,17 @@ struct AppsView: View {
         // Как в дизайне: сверху строка заголовка на всю ширину, под ней две колонки — список и детали.
         HStack(spacing: 0) {
             List(selection: $selection) {
+                if !list.isEmpty {
+                    HStack(spacing: 10) {
+                        Spacer()
+                        Text("Маршрут").frame(width: AppRow.routeWidth, alignment: .leading)
+                        Text("Если VPN недоступен").frame(width: AppRow.fallbackWidth, alignment: .leading)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .selectionDisabled()
+                }
                 // Заголовки — обычные строки: системные заголовки секций прилипают к верху и получают свой фон,
                 // из-за чего первый выглядит иначе остальных.
                 if !running.isEmpty {
@@ -159,6 +170,9 @@ struct AppIcon: View {
 }
 
 struct AppRow: View {
+    static let routeWidth: CGFloat = 145
+    static let fallbackWidth: CGFloat = 134
+
     @EnvironmentObject var model: AppModel
     let app: AppEntry
 
@@ -190,7 +204,9 @@ struct AppRow: View {
             Spacer(minLength: 8)
             TemporaryRouteMenu(app: app)
             RouteControl(route: model.routeID(for: id)) { model.setRoute($0, for: id) }
-                .frame(width: 230)
+                .frame(width: Self.routeWidth)
+            VPNFallbackControl(appID: id)
+                .frame(width: Self.fallbackWidth)
         }
         .padding(.vertical, 3)
         .tableRow()
@@ -224,23 +240,21 @@ struct EffectiveLabel: View {
 struct RouteControl: View {
     @EnvironmentObject var model: AppModel
     let route: String
-    var includeSpecial = true
+    var title: LocalizedStringKey = "Маршрут"
     var exclude: String?
     let onChange: (String) -> Void
 
     var body: some View {
-        Picker("Маршрут", selection: Binding(get: { route }, set: onChange)) {
-            if includeSpecial { item(RouteID.system) }
+        Picker(title, selection: Binding(get: { route }, set: onChange)) {
+            item(RouteID.system)
             Section("Напрямую") {
-                if exclude != RouteID.direct { item(RouteID.direct) }
+                item(RouteID.direct)
             }
             Section("VPN") {
                 ForEach(model.vpnRoutes.filter { $0.id != exclude }) { item($0.id) }
             }
-            if includeSpecial {
-                Divider()
-                item(RouteID.block)
-            }
+            Divider()
+            item(RouteID.block)
         }
         .labelsHidden()
         .pickerStyle(.menu)
@@ -250,6 +264,30 @@ struct RouteControl: View {
         let r = model.route(id)
         let title = r.map { $0.up || $0.kind == .direct ? $0.name : String(localized: "\($0.name) — отключён") } ?? model.routeName(id)
         return Label(title, systemImage: model.routeSymbol(id)).tag(id)
+    }
+}
+
+private struct VPNFallbackControl: View {
+    @EnvironmentObject var model: AppModel
+    let appID: String
+
+    var body: some View {
+        if let rule = model.rules[appID], RouteID.vpnKey(rule.route) != nil {
+            RouteControl(route: Fallback.altRoute(rule.fallback) ?? rule.fallback,
+                         title: "Если VPN недоступен", exclude: rule.route, onChange: select)
+        } else {
+            Text("—")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Не применяется")
+        }
+    }
+
+    private func select(_ route: String) {
+        switch route {
+        case RouteID.system: model.setFallback(Fallback.system, for: appID)
+        case RouteID.block: model.setFallback(Fallback.block, for: appID)
+        default: model.setFallback(Fallback.alt(route), for: appID)
+        }
     }
 }
 
@@ -295,7 +333,14 @@ struct AppInspector: View {
                     }
                 }
 
-                InspectorSection("Если маршрут недоступен") { fallbackEditor(route: route) }
+                InspectorSection("Если VPN недоступен") {
+                    VPNFallbackControl(appID: id)
+                    if let rule, RouteID.vpnKey(rule.route) != nil {
+                        Text(fallbackHint(rule.fallback))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
 
                 InspectorSection("Сейчас") {
                     HStack(alignment: .top, spacing: 10) {
@@ -330,46 +375,6 @@ struct AppInspector: View {
                     .help("Приложение переподключится — например, чтобы сразу применить новый маршрут")
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func fallbackEditor(route: String) -> some View {
-        let applies = rule != nil && route != RouteID.system && route != RouteID.block
-        let fallback = rule?.fallback ?? model.preferredFallback(for: route)
-        let alt = Fallback.altRoute(fallback)
-        if !applies {
-            Text(rule == nil ? String(localized: "Сначала выберите маршрут.")
-                 : String(localized: "Не применяется: «\(model.routeName(route))» всегда доступен."))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        Picker("Если маршрут недоступен", selection: Binding(
-            get: { alt == nil ? fallback : "alt" },
-            set: { kind in
-                if kind == "alt" {
-                    let candidates = [RouteID.direct] + model.vpnRoutes.map(\.id)
-                    let pick = candidates.first { $0 != route && model.route($0)?.up == true } ?? RouteID.direct
-                    model.setFallback(Fallback.alt(alt ?? pick), for: id)
-                } else {
-                    model.setFallback(kind, for: id)
-                }
-            })) {
-            Text("Блокировать").tag(Fallback.block)
-            Text("Использовать маршрут по умолчанию").tag(Fallback.system)
-            Text("Запасной маршрут").tag("alt")
-        }
-        .pickerStyle(.radioGroup)
-        .labelsHidden()
-        .disabled(!applies)
-
-        if applies {
-            if let alt {
-                RouteControl(route: alt, includeSpecial: false, exclude: route) { model.setFallback(Fallback.alt($0), for: id) }
-                    .padding(.leading, 20)
-            }
-            Text(fallbackHint(fallback))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -7,7 +7,7 @@ final class TCPRelay: Relay {
     private let flow: NEAppProxyTCPFlow
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "dev.splitpipe.tcp")
-    private let onClose: () -> Void
+    private let onClose: (FlowFailureReason?) -> Void
     private var closed = false
     private var ready = false
     private var localEOF = false
@@ -18,7 +18,7 @@ final class TCPRelay: Relay {
     /// не получило бы ни ошибки, ни данных.
     static let connectTimeout: TimeInterval = 30
 
-    init(flow: NEAppProxyTCPFlow, interface: NWInterface?, onClose: @escaping () -> Void) {
+    init(flow: NEAppProxyTCPFlow, interface: NWInterface?, onClose: @escaping (FlowFailureReason?) -> Void) {
         self.flow = flow
         self.onClose = onClose
         // Keepalive, который приложение включало у своего сокета, к нашему не переходит: молчащие соединения
@@ -53,11 +53,11 @@ final class TCPRelay: Relay {
                 queue.asyncAfter(deadline: .now() + Self.waitingTimeout) {
                     guard !self.closed, case .waiting = self.connection.state else { return }
                     logger.error("tcp \(self.connection.endpoint.debugDescription, privacy: .public) waiting too long: \(error.localizedDescription, privacy: .public)")
-                    self.close(error)
+                    self.connectionFailed(error)
                 }
             case .failed(let error):
                 logger.error("tcp \(self.connection.endpoint.debugDescription, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                close(error)
+                connectionFailed(error)
             case .cancelled:
                 close(nil)
             default:
@@ -68,7 +68,7 @@ final class TCPRelay: Relay {
         queue.asyncAfter(deadline: .now() + Self.connectTimeout) {
             guard !self.closed, !self.ready else { return }
             logger.error("tcp \(self.connection.endpoint.debugDescription, privacy: .public) connect timeout in \(String(describing: self.connection.state), privacy: .public)")
-            self.close(NWError.posix(.ETIMEDOUT))
+            self.connectionFailed(.posix(.ETIMEDOUT))
         }
     }
 
@@ -124,12 +124,16 @@ final class TCPRelay: Relay {
         queue.async { self.close(NEAppProxyFlowError(.aborted)) }
     }
 
-    private func close(_ error: Error?) {
+    private func connectionFailed(_ error: NWError) {
+        close(error, failureReason: ready ? nil : .tcpConnectFailed)
+    }
+
+    private func close(_ error: Error?, failureReason: FlowFailureReason? = nil) {
         guard !closed else { return }
         closed = true
         flow.closeReadWithError(error)
         flow.closeWriteWithError(error)
         connection.cancel()
-        onClose()
+        onClose(failureReason)
     }
 }
