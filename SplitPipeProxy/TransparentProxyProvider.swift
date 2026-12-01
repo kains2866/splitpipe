@@ -71,6 +71,7 @@ private enum Decision {
     /// поставить не на что. Это не «маршрут недоступен»: новое соединение подождёт, открытое не обрывается (REVIEW3, 4.8).
     case pending(interface: String, binding: String)
     case block
+    case unavailable
 
     /// Куда фактически привязано соединение: если это меняется, соединение надо оборвать. По индексу, а не только
     /// по имени: VPN, пересоздавший `utun4` под тем же именем, — это уже другой интерфейс. У соединения по системному
@@ -81,7 +82,7 @@ private enum Decision {
         case .relay(let iface?, _, _, _): Self.binding(iface)
         case .relay(nil, _, _, let via): via.map { "system:\($0)" } ?? "system"
         case .pending(_, let binding): binding
-        case .block: "block"
+        case .block, .unavailable: "block"
         }
     }
 
@@ -390,46 +391,57 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                       config options: ProviderConfig, network net: NetworkState) -> Bool {
         let (app, proto, remote) = (info.app, info.proto, info.remote)
         let udp = flow is NEAppProxyUDPFlow
-        let blocked = { (reason: String) in
+        let blocked = { (reason: String, failureReason: FlowFailureReason?) in
             self.reject(flow)
             logger.info("\(app, privacy: .public) \(proto, privacy: .public) \(remote, privacy: .public) \(reason, privacy: .public)")
-            self.record(info, "Заблокировано", .blocked, rule: rule.route, actual: RouteID.block)
+            self.record(info, "Заблокировано", .blocked, rule: rule.route, actual: RouteID.block,
+                        failureReason: failureReason)
         }
         // `.pending` сюда не доходит (`allowPending: false`), но если бы дошёл — блок: мимо маршрута трафик не уходит.
         guard case .relay(var interface, let label, let route, _) = decision else {
-            blocked("blocked")
+            if case .block = decision {
+                blocked("blocked", nil)
+            } else {
+                blocked("blocked (route unavailable)", .routeUnavailable)
+            }
             stats.add(app: app, route: RouteID.block, blocked: 1)
             return true
         }
         if interface == nil, net.ipv6Interfaces.isEmpty, let endpoint = info.endpoint, endpoint.isIPv6, !endpoint.isLocal {
             // По системному маршруту тоже: без relay приложение сразу получило бы `ENETUNREACH` и ушло на IPv4,
             // а NWConnection без маршрута ждёт, и каждое IPv6-соединение стоило бы таймаута.
-            blocked("rejected (ipv6, no route)")
+            blocked("rejected (ipv6, no route)", .ipv6Rejected)
             return true
         }
         if interface != nil, let endpoint = info.endpoint {
             // Отклоняем сразу, чтобы приложение не ждало таймаута и ушло на IPv4 / TCP: IPv6 — если у интерфейса нет
             // маршрута IPv6 (у Wi-Fi за kill switch и у Amnezia его нет) или по настройке, QUIC — по настройке.
             let noIPv6 = endpoint.isIPv6 && !endpoint.isLocal && !net.ipv6Interfaces.contains(interface?.name ?? "")
-            if (endpoint.isIPv6 && (options.rejectIPv6 || noIPv6)) || (options.blockQUIC && udp && endpoint.portNumber == 443) {
-                blocked("rejected (\(endpoint.isIPv6 ? "ipv6" : "quic"))")
+            if endpoint.isIPv6 && (options.rejectIPv6 || noIPv6) {
+                blocked("rejected (ipv6)", .ipv6Rejected)
+                return true
+            }
+            if options.blockQUIC && udp && endpoint.portNumber == 443 {
+                blocked("rejected (quic)", nil)
                 return true
             }
             if options.lanViaSystem && endpoint.isLocal { interface = nil }
         }
 
         let id = ObjectIdentifier(flow)
-        let onClose = { [weak self] in
+        let onClose = { [weak self] (failureReason: FlowFailureReason?) in
             guard let self else { return }
             self.lock.lock()
-            if let active = self.relays.removeValue(forKey: id) { self.finish(active, as: .closed) }
+            if let active = self.relays.removeValue(forKey: id) {
+                self.finish(active, as: .closed, failureReason: failureReason)
+            }
             self.lock.unlock()
         }
         let relay: Relay
         if let tcp = flow as? NEAppProxyTCPFlow {
             relay = TCPRelay(flow: tcp, interface: interface, onClose: onClose)
         } else if let udp = flow as? NEAppProxyUDPFlow {
-            relay = UDPRelay(flow: udp, interface: interface, lanViaSystem: options.lanViaSystem, onClose: onClose)
+            relay = UDPRelay(flow: udp, interface: interface, lanViaSystem: options.lanViaSystem) { onClose(nil) }
         } else {
             return false
         }
@@ -458,7 +470,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
         for attempt in 0..<2 {
             switch route {
             case RouteID.block:
-                return .block
+                return attempt == 0 ? .block : .unavailable
             case RouteID.system:
                 let actual = network.defaultRoute ?? RouteID.system
                 return .relay(nil, label: config.routeName(actual), route: actual, defaultVia: defaultVia)
@@ -482,7 +494,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
             guard attempt == 0 else { break }
             route = rule.fallback == Fallback.system ? RouteID.system : Fallback.altRoute(rule.fallback) ?? RouteID.block
         }
-        return .block
+        return .unavailable
     }
 
     // MARK: - Статистика
@@ -780,13 +792,13 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
 
     @discardableResult
     private func record(_ info: FlowInfo, _ route: String, _ state: FlowState, rule: String? = nil,
-                        actual: String? = nil) -> UInt64 {
+                        actual: String? = nil, failureReason: FlowFailureReason? = nil) -> UInt64 {
         lock.lock(); defer { lock.unlock() }
         let id = nextID
         nextID += 1
         records[id] = FlowRecord(id: id, date: Date(), app: info.app.isEmpty ? "<unsigned>" : info.app, process: info.process,
                                  remote: info.remote, host: info.host, proto: info.proto, route: route, state: state,
-                                 ruleRoute: rule, actualRoute: actual)
+                                 ruleRoute: rule, actualRoute: actual, failureReason: failureReason)
         order.append(id)
         // Старые записи — пачкой: `removeFirst()` на каждое соединение сдвигал бы весь массив.
         if order.count > Self.recordLimit * 2 {
@@ -798,13 +810,14 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
     }
 
     /// Вызывать под `lock`. Первое итоговое состояние побеждает: оборванное соединение потом закрывается, но остаётся «оборванным».
-    private func finish(_ active: ActiveRelay, as state: FlowState) {
+    private func finish(_ active: ActiveRelay, as state: FlowState, failureReason: FlowFailureReason? = nil) {
         // Хвост трафика, который ещё не попал в статистику.
         let s = active.relay.stats.snapshot
         stats.add(app: active.app, route: active.route, down: s.inbound - active.countedIn, up: s.out - active.countedOut)
         guard var r = records[active.recordID], r.state == .active else { return }
         r = withStats(r, active.relay.stats)
         r.state = state
+        r.failureReason = failureReason
         records[active.recordID] = r
     }
 

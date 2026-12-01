@@ -916,6 +916,22 @@
         }
       }
     },
+    "IPv6 отклонён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPv6 rejected"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IPv6 отклонён"
+          }
+        }
+      }
+    },
     "Kill switch VPN": {
       "localizations": {
         "en": {
@@ -6260,6 +6276,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "С правилами"
+          }
+        }
+      }
+    },
+    "Сбой подключения TCP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TCP connect failed"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сбой подключения TCP"
           }
         }
       }
